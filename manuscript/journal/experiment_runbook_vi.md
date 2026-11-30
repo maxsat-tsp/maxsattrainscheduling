@@ -2194,6 +2194,37 @@ CPLEX mỗi bên 8 ca, CSOnet 15 ca và MaxSAT-Journal 13 ca.
 tách chứng minh dùng lại và kết quả đo mới. Mỗi giai đoạn
 tối đa sáu giờ và tiếp tục từ các biên nhận đã kiểm toán.
 
+### Kết quả V49 và đối chứng 2.400 giây
+
+V49 đã hoàn thành 10 ca ở 1.200 giây. Lịch của
+`infsteps180/stationA12` giảm cận trên tốt nhất từ 141 xuống 139.
+Cận dưới tốt nhất đã biết vẫn là 115. V49 chưa chứng minh thêm ca
+tối ưu. Dữ liệu và biên bản kiểm toán ở
+`results/sat_research/v49_sat_bound_search_20261126/`.
+
+Lượt 2.400 giây có 52/54 quan sát hợp lệ. Bảng dưới đây tính
+cả các chứng minh đã kiểm toán ở mốc ngắn hơn.
+
+| Phương pháp | Ca tối ưu đã chứng minh | Quan sát cần đo |
+|---|---:|---:|
+| CSOnet | 202/216 | 15/15 |
+| MaxSAT-Journal | 203/216 | 13/13 |
+| V45 | 207/216 | 10/10 |
+| Big-M CPLEX | 209/216 | 8/8 |
+| Big-M Gurobi | Ít nhất 208/216 | 6/8 |
+
+V45 và CPLEX cùng chứng minh chi phí tối ưu 107 cho
+`infsteps180/trackA11`. Gurobi thiếu hai quan sát tại
+`cont/stationA11` và `infsteps180/stationA11`. Binary chẩn
+đoán đi hết 2.400 giây ở ca thứ nhất và trả mã 10001 ở ca
+thứ hai. Mã này cho biết Gurobi hết bộ nhớ cấp phát được.
+[Tài liệu mã lỗi Gurobi](https://docs.gurobi.com/projects/optimizer/en/current/reference/numericcodes/errors.html)
+
+Bản lưu giữ riêng kết quả đo và chẩn đoán. Đọc
+`blocked_replay.json` trong
+`results/sat_research/v49_cutoff2400_20261126/` để xem
+các biên nhận đã kiểm tra và hai quan sát còn thiếu.
+
 ## Lượt V45 ở 600 giây ban đầu
 
 Lượt 300 giây của V45 đã qua kiểm toán đủ 22 ca và chưa có optimum

@@ -484,6 +484,9 @@ def evaluate(args,candidate):
     candidate_manifest=json.loads((candidate/'manifest.json').read_text())
     match=getattr(args,'cutoff_reference',None)
     matched=cutoff_reference(match,candidate_manifest['timeout_seconds']) if match is not None else None
+    if match is None and 'cutoff_replay' in candidate_manifest:
+        matched = search.cutoff_replay(candidate_manifest)
+        match = ex.REPO / candidate_manifest['cutoff_replay']
     followup=getattr(args,'followup',None)
     if followup is not None:
         fm=json.loads((followup/'manifest.json').read_text());hm=json.loads((candidate/'manifest.json').read_text())
@@ -537,9 +540,12 @@ def evaluate(args,candidate):
             if known is not None and not row['lb']<=known<=row['ub']:
                 raise ValueError('candidate bounds contradict a checked baseline optimum')
         baseline={m:r['proven'] for m,r in matched['summary'].items()}
-        wins=report['summary']['proven_optimal']>max(baseline.values())
+        baseline_ceiling={m:r['proven'] + r['expected'] - r['measured'] for m,r in matched['summary'].items()}
+        wins=report['summary']['proven_optimal']>max(baseline_ceiling.values())
         report['matched_cutoff_coverage']=dict(baseline=baseline,beats_baselines=bool(full and not full['lost'] and wins),
             timeout_seconds=matched['timeout_seconds'],runtime_comparable=False)
+        if not matched['complete']:
+            report['matched_cutoff_coverage'].update(baselines_complete=False,baseline_ceiling=baseline_ceiling)
     report['candidate_audit_passed']=audited['audit_passed']
     report['candidate_root']=str(args.candidate.resolve())
     report['candidate_manifest_sha256']=ex.focus.sha(candidate/'manifest.json')

@@ -348,7 +348,7 @@ mod tests {
                 .min().unwrap();
             for session in [ThresholdSession::Restart, ThresholdSession::RestartAssumptions,
                 ThresholdSession::Reuse, ThresholdSession::ReuseOffset, ThresholdSession::ReuseOffsetTree,
-                ThresholdSession::ReuseSeed] {
+                ThresholdSession::ReuseSeed, ThresholdSession::ReuseOrderSplit] {
                 let result = solve_with_session(&problem, objective, 5.0, ThresholdPolicy::Upper,
                     0.0, 0, session, |_,_,_| {}).unwrap();
                 assert_eq!((result.status, result.lb, result.ub), ("ok", optimum, optimum));

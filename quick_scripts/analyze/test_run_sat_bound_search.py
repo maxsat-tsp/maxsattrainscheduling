@@ -10,6 +10,46 @@ import run_sat_bound_search as search
 
 
 class SearchAuditTests(unittest.TestCase):
+    def test_order_split_requires_both_branches_or_a_global_refutation(self):
+        data = self.fixture('upper')
+        data.update(solver_name='SAT-Upper-ReuseOrderSplit', threshold_session='reuse-order-split', sat_model_builds=1)
+        visits = [(train, visit['resource']) for train, route in enumerate(search.ex.common.parse_txt_instance('origA1'))
+                  for visit in route]
+        pair = next([i, j] for i, (train, resource) in enumerate(visits) if resource is not None
+                    for j in range(i + 1, len(visits)) if visits[j][0] != train and visits[j][1] == resource)
+        for q in data['queries']:
+            q.update(model_generation=1)
+            q['threshold_evidence'].update(threshold_budget_assumptions=True,
+                threshold_budget_capacity=data['initial_ub'] - 1,
+                threshold_order_split=dict(pair=None, events=[]))
+        closing = data['queries'][-1]
+        closing.update(native_sat_calls=3, native_budgeted_calls=2)
+        split = closing['threshold_evidence']['threshold_order_split']
+        split.update(pair=pair, events=['probe-unknown', 'first-unsat', 'second-unsat'])
+        record, _ = search.check_result(data, 'origA1', 'cont', 300, 5526)
+        self.assertTrue(record['proven'])
+        self.assertEqual(record['order_splits'], 1)
+        self.assertEqual(record['budgeted_calls'], 2)
+        split['events'] = ['probe-unknown', 'first-unknown']
+        with self.assertRaisesRegex(ValueError, 'does not establish global UNSAT'):
+            search.check_result(data, 'origA1', 'cont', 300, 5526)
+        split['events'].append('core-global')
+        self.assertTrue(search.check_result(data, 'origA1', 'cont', 300, 5526)[0]['proven'])
+        split['pair'] = [0, 1]
+        with self.assertRaisesRegex(ValueError, 'same resource'):
+            search.check_result(data, 'origA1', 'cont', 300, 5526)
+
+    def test_screening_cannot_select_an_already_solved_or_duplicate_pair(self):
+        open_pair = ('cont', 'trackA8')
+        solved_pair = ('infsteps180', 'trackA11')
+        baseline = [dict(objective=o, name=n, proven=proven) for (o, n), proven in
+                    [(open_pair, False), (solved_pair, True)]]
+        manifest = dict(selection_archive='baseline', hard_pairs=[open_pair])
+        self.assertEqual(search.selected_hard_tasks(manifest, None, baseline), [open_pair])
+        for pairs in ([solved_pair], [open_pair, open_pair], []):
+            with self.assertRaisesRegex(ValueError, 'unresolved reference pairs'):
+                search.selected_hard_tasks(dict(manifest, hard_pairs=pairs), None, baseline)
+
     def test_pair_budget_recomputes_the_initial_bound(self):
         for name, objective, increase in [('trackA8','cont',2907),('stationA12','cont',5018),
                                            ('trackA11','infsteps180',26)]:

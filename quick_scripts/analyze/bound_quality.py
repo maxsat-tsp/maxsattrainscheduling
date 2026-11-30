@@ -126,7 +126,7 @@ def combine_full(hard,followup,baseline):
         raise ValueError('complete hard and regression phases are required')
     gains={(r['objective'],r['name']):r['cost'] for r in hard['newly_solved']}
     hard_pairs={(r['objective'],r['name']) for r in hard['records'] if not r['repeat']}
-    expected={(r['objective'],r['name'],0) for r in baseline if r['proven'] and (r['objective'],r['name']) not in hard_pairs}
+    expected={(r['objective'],r['name'],0) for r in baseline if (r['objective'],r['name']) not in hard_pairs}
     expected|={(o,n,i) for o,n in gains for i in (1,2,3)}
     actual=[(r['objective'],r['name'],r['repeat']) for r in followup['records']]
     if len(actual)!=len(set(actual)) or set(actual)!=expected:

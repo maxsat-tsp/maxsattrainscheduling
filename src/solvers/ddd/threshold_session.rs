@@ -24,6 +24,7 @@ pub enum ThresholdSession {
     ReuseOffsetTree,
     ReuseSeed,
     ReusePairBudget,
+    ReuseOrderSplit,
 }
 
 impl ThresholdSession {
@@ -36,6 +37,7 @@ impl ThresholdSession {
             "reuse-offset-tree" => Ok(Self::ReuseOffsetTree),
             "reuse-seed" => Ok(Self::ReuseSeed),
             "reuse-pair-budget" => Ok(Self::ReusePairBudget),
+            "reuse-order-split" => Ok(Self::ReuseOrderSplit),
             _ => Err("unsupported threshold session".into()),
         }
     }
@@ -56,11 +58,13 @@ impl ThresholdSession {
             (Self::ReuseSeed, true) => "RC2-Warm-SAT-Upper-ReuseSeed",
             (Self::ReusePairBudget, false) => "SAT-Upper-ReusePairBudget",
             (Self::ReusePairBudget, true) => "RC2-Warm-SAT-Upper-ReusePairBudget",
+            (Self::ReuseOrderSplit, false) => "SAT-Upper-ReuseOrderSplit",
+            (Self::ReuseOrderSplit, true) => "RC2-Warm-SAT-Upper-ReuseOrderSplit",
         }
     }
 
     pub(super) fn reuses_model(self) -> bool {
-        matches!(self, Self::Reuse | Self::ReuseOffset | Self::ReuseOffsetTree | Self::ReuseSeed | Self::ReusePairBudget)
+        matches!(self, Self::Reuse | Self::ReuseOffset | Self::ReuseOffsetTree | Self::ReuseSeed | Self::ReusePairBudget | Self::ReuseOrderSplit)
     }
 }
 
@@ -179,6 +183,7 @@ pub(super) fn search(
                 session == ThresholdSession::ReuseOffsetTree,
                 seed.as_deref(),
                 pair_budget,
+                session == ThresholdSession::ReuseOrderSplit,
                 |solved_target, cost, schedule| {
                     let decision = pending.take().expect("active threshold");
                     if decision.target != solved_target {

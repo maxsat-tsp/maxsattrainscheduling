@@ -19,6 +19,7 @@ mod precedence;
 mod resource_orders;
 mod order_cycles;
 mod order_paths;
+mod order_split;
 mod sc_amo;
 mod settings;
 mod hardening;

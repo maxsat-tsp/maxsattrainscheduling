@@ -17,6 +17,7 @@ use satcoder::{
     Bool, SatInstance, SatSolverWithCore,
 };
 use typed_index_collections::TiVec;
+use super::order_split::{self, OrderSplit, Refutation};
 
 // -----------------------------------------------------------------------------
 // SC-style encoding for fixed-precedence cliques (rail-path precedence).
@@ -1151,6 +1152,7 @@ struct BudgetSession<'a> {
     tree: bool,
     seed: Option<&'a [Vec<i32>]>,
     pair_budget: Option<&'a crate::solvers::ddd::shared::pair_budget::PairBudget>,
+    order_split: bool,
     after_sat: &'a mut AfterSat<'a>,
 }
 
@@ -1167,6 +1169,7 @@ pub(crate) fn solve_threshold_session<L: satcoder::Lit + Copy + std::fmt::Debug 
     tree: bool,
     seed: Option<&[Vec<i32>]>,
     pair_budget: Option<&crate::solvers::ddd::shared::pair_budget::PairBudget>,
+    order_split: bool,
     mut after_sat: impl FnMut(i32, i32, &[Vec<i32>]) -> Result<Option<i32>, SolverError>,
     mut output_stats: impl FnMut(String, serde_json::Value),
 ) -> Result<(), SolverError> {
@@ -1175,7 +1178,7 @@ pub(crate) fn solve_threshold_session<L: satcoder::Lit + Copy + std::fmt::Debug 
     }
     solve_inner(|| panic!("a threshold decision never starts a MIP heuristic"),
         solver, problem, timeout, objective, settings, None, None,
-        Some(BudgetSession { capacity, target, tree, seed, pair_budget, after_sat: &mut after_sat }),
+        Some(BudgetSession { capacity, target, tree, seed, pair_budget, order_split, after_sat: &mut after_sat }),
         |_| {}, threshold_stats(&mut output_stats)).map(|_| ())
 }
 
@@ -1634,6 +1637,12 @@ fn solve_inner<L: satcoder::Lit + Copy + std::fmt::Debug + 'static>(
         output_stats("threshold_pair_budget_rows".into(), 0.into());
     }
     let mut last_heuristic_submission_iteration = None;
+    let mut order_split = threshold_session.as_ref().is_some_and(|s| s.order_split)
+        .then(OrderSplit::<L>::default);
+    let split_key = "threshold_order_split";
+    if let Some(split) = &order_split {
+        output_stats(split_key.into(), split.evidence());
+    }
 
     // Main DDD loop.
     loop {
@@ -2135,6 +2144,10 @@ fn solve_inner<L: satcoder::Lit + Copy + std::fmt::Debug + 'static>(
                                 return Err(SolverError::InvalidSolution("threshold failed to tighten".into()));
                             }
                             fixed_target = Some(next);
+                            if let Some(split) = &mut order_split {
+                                *split = OrderSplit::default();
+                                output_stats(split_key.into(), split.evidence());
+                            }
                             output_stats("diagnostic_target".into(), next.into());
                             if settings.extract_initial_cost {
                                 output_stats("threshold_residual_target".into(),
@@ -2367,16 +2380,27 @@ fn solve_inner<L: satcoder::Lit + Copy + std::fmt::Debug + 'static>(
             let mut path_cuts=Vec::new();
             let mut master_solution=None;
             let mut master_return=None;
+            let (order, limit) = order_split.as_ref().map_or((None, 0), |split| {
+                split.limits(resource_orders.has_pairs())
+            });
             {
             let result = {
                 let _p = hprof::enter("sat check");
-                SatSolverWithCore::solve_with_assumptions(
-                    &mut solver,
-                    assumptions.iter().map(|(k, _)| *k).take(n_assumps)
-                        .chain(budget_assumptions.iter().copied()),
-                )
+                let active = assumptions.iter().map(|(k, _)| *k).take(n_assumps)
+                    .chain(budget_assumptions.iter().copied()).chain(order);
+                if limit > 0 {
+                    order_split::limited_solve(&mut solver, active, limit)
+                } else {
+                    Some(solver.solve_with_assumptions(active))
+                }
             };
             solver_time += solve_start.elapsed();
+            let Some(result) = result else {
+                let split = order_split.as_mut().expect("budgeted order split");
+                split.limit_reached(|| resource_orders.split_candidate());
+                output_stats(split_key.into(), split.evidence());
+                continue;
+            };
 
             //Update incumbent
             match result {
@@ -2639,7 +2663,29 @@ fn solve_inner<L: satcoder::Lit + Copy + std::fmt::Debug + 'static>(
                     }
                 }
 
-                satcoder::SatResultWithCore::Unsat(core) => {
+                satcoder::SatResultWithCore::Unsat(mut core) => {
+                    if let Some(order) = order {
+                        if core.iter().any(|&lit| Bool::Lit(lit) != order
+                            && !budget_assumptions.contains(&Bool::Lit(lit))) {
+                            return Err(SolverError::InvalidSolution(
+                                "order refutation contains an inactive assumption".into()));
+                        }
+                        let split = order_split.as_mut().expect("active order split");
+                        let refutation = split.refuted(order, &core);
+                        output_stats(split_key.into(), split.evidence());
+                        match refutation {
+                            Refutation::BranchOnly => continue,
+                            Refutation::Global => {}
+                            Refutation::Both => {
+                                // Resolving the two refutations implies the
+                                // conjunction of the original budget bits is UNSAT.
+                                core = budget_assumptions.iter().filter_map(|term| match term {
+                                    Bool::Lit(lit) => Some(*lit),
+                                    Bool::Const(_) => None,
+                                }).collect();
+                            }
+                        }
+                    }
                     is_sat = false;
                     stats.n_unsat += 1;
                     break Some(core);

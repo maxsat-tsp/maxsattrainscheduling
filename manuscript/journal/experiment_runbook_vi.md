@@ -2225,6 +2225,34 @@ Bản lưu giữ riêng kết quả đo và chẩn đoán. Đọc
 `results/sat_research/v49_cutoff2400_20261126/` để xem
 các biên nhận đã kiểm tra và hai quan sát còn thiếu.
 
+## V50 chia truy vấn theo thứ tự hai tàu
+
+V50 dùng MiniSAT và giữ mô hình SAT của V45 qua các ngưỡng chi phí.
+Sau khi đã mã hóa ít nhất một thứ tự qua đường, mỗi lời gọi SAT thông
+thường được thử tối đa 200.000 xung đột nội bộ của MiniSAT. Nếu chạm
+giới hạn này, V50 chọn một cặp lượt tàu đã có nhiều ràng buộc thời gian
+nhất, rồi thử hai thứ tự của cặp đó trên cùng mô hình. Mỗi ngưỡng được
+chia tối đa một lần. Lượt gọi SAT trong một nhánh có giới hạn 1.000.000
+xung đột khi cả hai nhánh còn mở. Khi đã bác bỏ nhánh đầu, nhánh thứ hai
+được dùng toàn bộ thời gian còn lại của ca. Nếu các lượt thử chưa quyết
+định được cả truy vấn, solver bỏ giả định thứ tự và tiếp tục tìm.
+
+Mỗi lịch tìm được phải qua kiểm tra độc lập. Chỉ nâng LB lên $T+1$ khi
+solver chứng minh mọi lịch có chi phí không quá $T$ đều bất khả thi.
+Bằng chứng phải bao phủ cả hai nhánh nếu MiniSAT cần giả định thứ tự để
+bác bỏ mỗi nhánh. Nhật ký ghi cặp đã chọn, kết quả từng nhánh và số lượt
+gọi bị giới hạn. Đáp án Big-M chỉ được dùng trong kiểm toán.
+
+`ops/run_sat_bound_search_v50.sh` chạy kiểm thử và khóa binary trước khi
+đo năm ca V45 chưa giải ở 2.400 giây. Năm ca gồm `cont/trackA8`,
+`cont/stationA8`, `infsteps180/trackA12`, `infsteps180/stationA11` và
+`infsteps180/stationA12`. Mỗi ca có 2.400 giây tổng, bao gồm tối đa 60
+giây RC2 và thời gian thử hai thứ tự. Bản chạy ghi kết quả từng ca vào
+`hard/audit.json` và so sánh cận trong `hard-evaluation.json`. Khi có ca
+mới, script xác nhận lại ba lần rồi đo các ca còn lại bằng cùng binary.
+Một vòng trên VM tối đa sáu giờ. Mã thoát `75` cho biết còn công việc
+và dịch vụ có thể tiếp tục vòng kế tiếp từ ca đã hoàn tất.
+
 ## Lượt V45 ở 600 giây ban đầu
 
 Lượt 300 giây của V45 đã qua kiểm toán đủ 22 ca và chưa có optimum

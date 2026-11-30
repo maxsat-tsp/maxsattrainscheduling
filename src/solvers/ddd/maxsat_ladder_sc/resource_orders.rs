@@ -26,6 +26,20 @@ impl<L: Lit> ResourceOrders<L> {
         }
     }
 
+    pub(super) fn has_pairs(&self) -> bool {
+        !self.bits.is_empty()
+    }
+
+    /// Split on a pair for which the model has already learned many timing rows.
+    pub(super) fn split_candidate(&self) -> Option<((u32, u32), Bool<L>)> {
+        let mut counts = BTreeMap::new();
+        for &(a, b, _) in &self.rows {
+            *counts.entry((a.min(b), a.max(b))).or_insert(0usize) += 1;
+        }
+        counts.into_iter().max_by_key(|&(pair, count)| (count, std::cmp::Reverse(pair)))
+            .map(|(pair, _)| (pair, self.bits[&pair]))
+    }
+
     pub fn separate_path(
         &mut self,topology:&super::order_paths::Topology,model_times:&[i32],
         mut value:impl FnMut(Bool<L>)->bool,priority:impl Fn(usize,i32,i32)->usize,

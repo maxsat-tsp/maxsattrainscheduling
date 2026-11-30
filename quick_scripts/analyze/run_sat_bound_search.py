@@ -20,7 +20,7 @@ import targeted_order_cycles as trial
 import bound_quality
 
 OFFSET_SESSIONS = ('reuse-offset', 'reuse-offset-tree')
-REUSE_SESSIONS = ('reuse', *OFFSET_SESSIONS, 'reuse-seed', 'reuse-pair-budget')
+REUSE_SESSIONS = ('reuse', *OFFSET_SESSIONS, 'reuse-seed', 'reuse-pair-budget', 'reuse-order-split')
 SESSIONS = ('restart', 'restart-assumptions', *REUSE_SESSIONS)
 
 
@@ -150,6 +150,44 @@ def replay_warmup(result,name,objective,cutoff,lower,upper):
     return lower,upper,seconds,calls
 
 
+def check_order_split(name, query):
+    evidence = query['threshold_evidence'].get('threshold_order_split')
+    if not isinstance(evidence, dict) or set(evidence) != {'pair', 'events'}:
+        raise ValueError('missing order split evidence')
+    pair, events = evidence['pair'], evidence['events']
+    budgeted = query.get('native_budgeted_calls')
+    if (type(budgeted) is not int or not 0 <= budgeted <= query['native_sat_calls']
+            or not isinstance(events, list) or any(not isinstance(event, str) for event in events)):
+        raise ValueError('invalid order split counter or events')
+    if pair is None and events == []:
+        return False
+    visits = [(train, visit['resource']) for train, route in enumerate(ex.common.parse_txt_instance(name))
+              for visit in route]
+    if (not isinstance(pair, list) or len(pair) != 2 or any(type(index) is not int for index in pair)
+            or not 0 <= pair[0] < pair[1] < len(visits)):
+        raise ValueError('invalid pair in order split')
+    left, right = (visits[index] for index in pair)
+    if left[0] == right[0] or left[1] is None or left[1] != right[1]:
+        raise ValueError('order split pair does not use the same resource')
+    paths = (('probe-unknown', 'first-unsat', 'second-unsat'),
+             ('probe-unknown', 'first-unknown', 'second-unsat'),
+             ('probe-unknown', 'first-unknown', 'second-unknown'),
+             ('probe-unknown', 'core-global'),
+             ('probe-unknown', 'first-unsat', 'core-global'),
+             ('probe-unknown', 'first-unknown', 'core-global'))
+    suffix = tuple(events)
+    if not suffix or not any(path[:len(suffix)] == suffix for path in paths):
+        raise ValueError('impossible order split event sequence')
+    if budgeted < sum(event.endswith('-unknown') for event in events):
+        raise ValueError('order split timeouts lack native calls')
+    terminal_proof = events[-1] == 'core-global' or suffix == paths[0]
+    fallback = suffix in paths[1:3]
+    if ((terminal_proof and query['outcome'] != 'unsat') or
+            (query['outcome'] == 'unsat' and not terminal_proof and not fallback)):
+        raise ValueError('order split does not establish global UNSAT')
+    return True
+
+
 def check_result(result,name,objective,cutoff,known_optimum=None):
     polish_checks=result.get('incumbent_polish_checks',0)
     if type(polish_checks) is not int or polish_checks<0:raise ValueError('invalid incumbent polish check limit')
@@ -163,6 +201,7 @@ def check_result(result,name,objective,cutoff,known_optimum=None):
                   'reuse-offset-tree': 'SAT-Upper-ReuseOffsetTree',
                   'reuse-seed': 'SAT-Upper-ReuseSeed',
                   'reuse-pair-budget': 'SAT-Upper-ReusePairBudget',
+                  'reuse-order-split': 'SAT-Upper-ReuseOrderSplit',
                   'restart-assumptions': 'SAT-Upper-RestartAssumptions'}[session]
     requested=result.get('rc2_warmup_seconds',0)
     if isinstance(requested,bool) or not isinstance(requested,(int,float)) or not math.isfinite(requested) or requested<0:raise ValueError('invalid RC2 warmup allocation')
@@ -200,6 +239,7 @@ def check_result(result,name,objective,cutoff,known_optimum=None):
     encoding_seconds = 0.0
     seeded_points = None
     pair_rows = 0
+    order_splits = 0
     for index, q in enumerate(queries, 1):
         if unknown:raise ValueError('continued after UNKNOWN')
         if lower>=upper:raise ValueError('queried after the gap closed')
@@ -213,8 +253,11 @@ def check_result(result,name,objective,cutoff,known_optimum=None):
         if not isinstance(elapsed,(int,float)) or not math.isfinite(elapsed) or elapsed<0:
             raise ValueError('invalid query time')
         spent+=elapsed;last_remaining=remaining
-        if q.get('native_budgeted_calls')!=0:raise ValueError('threshold decision used a core conflict budget')
         evidence=q.get('threshold_evidence',{})
+        if session == 'reuse-order-split':
+            order_splits += check_order_split(name, q)
+        elif q.get('native_budgeted_calls') != 0 or 'threshold_order_split' in evidence:
+            raise ValueError('threshold decision used an unrequested conflict budget or order split')
         required=dict(threshold_target=target,maxsat_objective_bound=True,
             maxsat_resource_orders=True,maxsat_order_transitivity=True,maxsat_sparse_costs=False)
         if any(evidence.get(k)!=v for k,v in required.items()):raise ValueError('wrong fixed-bound query definition')
@@ -328,6 +371,8 @@ def check_result(result,name,objective,cutoff,known_optimum=None):
         record['seeded_points'] = seeded_points
     if session == 'reuse-pair-budget':
         record.update(pair_budget_lower=result['pair_budget_lower'],pair_budget_rows=pair_rows)
+    if session == 'reuse-order-split':
+        record.update(order_splits=order_splits, budgeted_calls=sum(q['native_budgeted_calls'] for q in queries))
     return record,trace
 
 
@@ -359,6 +404,17 @@ def hard_tasks(reference,extras=(),baseline=None):
     return extras+existing
 
 
+def selected_hard_tasks(manifest, reference, baseline):
+    eligible = hard_tasks(reference, manifest.get('extra_instances', ()),
+                          baseline if manifest.get('selection_archive') else None)
+    if 'hard_pairs' not in manifest:
+        return eligible
+    selected = [tuple(pair) for pair in manifest['hard_pairs']]
+    if not selected or len(selected) != len(set(selected)) or not set(selected) <= set(eligible):
+        raise ValueError('screening pairs must be distinct unresolved reference pairs')
+    return selected
+
+
 @lru_cache(maxsize=4)
 def _selection_records(path,digest,reference,diagnostic_root,reference_digest):
     """Reaudit a frozen previous full run once per archive/reference hash."""
@@ -381,18 +437,50 @@ def same_method(a,b):
     keys=('commit','binary_sha256','build_manifest_sha256','dataset_sha256','timeout_seconds','ram_kb','cpu_affinity')
     if any(a[k]!=b[k] for k in keys) or any(a.get(k,d)!=b.get(k,d) for k,d in
             [('threshold_policy','bisect'),('rc2_warmup_seconds',0),('incumbent_polish_checks',0),
-             ('threshold_session','restart'),('selection_archive',None),('selection_archive_sha256',None)]):
+             ('threshold_session','restart'),('selection_archive',None),('selection_archive_sha256',None),
+             ('cutoff_replay',None),('cutoff_replay_sha256',None),('hard_pairs',None)]):
         raise ValueError('full evaluation mixes methods, selection sources or resource limits')
+
+
+def cutoff_replay(manifest):
+    if 'cutoff_replay' not in manifest:
+        return None
+    path = (ex.REPO / manifest['cutoff_replay']).resolve()
+    if ex.REPO.resolve() not in path.parents or ex.focus.sha(path) != manifest['cutoff_replay_sha256']:
+        raise ValueError('cutoff replay is outside the repo or changed')
+    hashes = json.loads((path.parent / 'archive_hashes.json').read_text())
+    data = json.loads(path.read_text())
+    if (hashes.get(path.name) != manifest['cutoff_replay_sha256'] or data['audit_passed'] is not True
+            or data['dataset_sha256'] != ex.focus.dataset_hash()
+            or data['timeout_seconds'] != manifest['timeout_seconds'] or data['sat_method'] != 'V45'
+            or data['summary']['SAT']['complete'] is not True):
+        raise ValueError('cutoff replay has mismatched or incomplete SAT evidence')
+    return data
 
 
 def baseline_for_manifest(manifest,reference,diagnostic_root):
     relative=manifest.get('selection_archive')
-    if relative is None:return json.loads((reference/'full_audit.json').read_text())['case_bounds'],'V17 full300'
+    if relative is None:
+        if 'cutoff_replay' in manifest:
+            raise ValueError('cutoff replay requires the full selection archive')
+        return json.loads((reference/'full_audit.json').read_text())['case_bounds'],'V17 full300'
     path=(ex.REPO/relative).resolve()
     if ex.REPO.resolve() not in path.parents or not path.is_file() or ex.focus.sha(path)!=manifest.get('selection_archive_sha256'):
         raise ValueError('selection archive is missing, outside the repo or changed')
-    return _selection_records(path,manifest['selection_archive_sha256'],reference,diagnostic_root,
+    older, label = _selection_records(path,manifest['selection_archive_sha256'],reference,diagnostic_root,
         (ex.focus.sha(reference/'manifest.json'),ex.focus.sha(reference/'full_audit.json'),ex.focus.dataset_hash()))
+    replay = cutoff_replay(manifest)
+    if replay is None:
+        return older, label
+    tail = replay['measurements']['SAT']
+    by_pair = {(row['objective'], row['name']): row for row in tail}
+    if (len(by_pair) != len(tail) or set(by_pair) != {(r['objective'], r['name']) for r in older if not r['proven']}
+            or any(r['threshold_session'] != 'reuse' or r['repeat'] != 0 for r in tail)):
+        raise ValueError('cutoff replay differs from the unresolved selection archive pairs')
+    combined = [by_pair.get((r['objective'], r['name']), r) for r in older]
+    if sum(r['proven'] for r in combined) != replay['summary']['SAT']['proven']:
+        raise ValueError('cutoff replay does not reproduce the SAT coverage')
+    return combined, f"V45 full{manifest['timeout_seconds']}"
 
 
 def audit_case(case,manifest,objective,name,repeat,known_optimum):
@@ -434,11 +522,18 @@ def audit(root,reference,diagnostic_root=None):
     keys=[(t['objective'],t['name'],t['repeat']) for t in manifest['tasks']]
     if len(keys)!=len(set(keys)):raise ValueError('duplicate campaign tasks')
     baseline,_=baseline_for_manifest(manifest,reference,diagnostic_root)
-    selected=hard_tasks(reference,manifest.get('extra_instances',()),baseline if manifest.get('selection_archive') else None)
+    selected=selected_hard_tasks(manifest,reference,baseline)
     if manifest.get('followup') is None and keys!=[(o,n,0) for o,n in selected]:
         raise ValueError('hard-set selection differs from the unresolved reference pairs')
     known=reference_costs(reference,diagnostic_root)
     known.update({(r['objective'],r['name']):r['cost'] for r in baseline if r['proven']})
+    replay = cutoff_replay(manifest)
+    if replay is not None:
+        for key, cost in replay['verified_optima'].items():
+            pair = tuple(key.split('/'))
+            if pair in known and known[pair] != cost:
+                raise ValueError('audited reference optima disagree')
+            known[pair] = cost
     records=[]
     for task in manifest['tasks']:
         objective,name,repeat=task['objective'],task['name'],task['repeat']
@@ -484,13 +579,19 @@ def run(args):
     session = getattr(args, 'threshold_session', None)
     source,_,_=trial.load_reference(args.reference)
     cutoff = getattr(args, 'timeout', None) or source['timeout_seconds']
-    selection={}
-    if args.selection_archive is not None:
-        path=args.selection_archive.resolve()
-        if ex.REPO.resolve() not in path.parents:raise ValueError('use a committed selection archive inside the repo')
-        selection=dict(selection_archive=str(path.relative_to(ex.REPO)),selection_archive_sha256=ex.focus.sha(path))
+    selection = dict(timeout_seconds=cutoff, extra_instances=args.extra_instance)
+    for key in ('selection_archive', 'cutoff_replay'):
+        source_path = getattr(args, key)
+        if source_path is not None:
+            path = source_path.resolve()
+            if ex.REPO.resolve() not in path.parents:
+                raise ValueError('use a committed selection input inside the repo')
+            selection[key] = str(path.relative_to(ex.REPO))
+            selection[key + '_sha256'] = ex.focus.sha(path)
+    if args.hard_pair:
+        selection['hard_pairs'] = args.hard_pair
     baseline,_=baseline_for_manifest(selection,args.reference,args.diagnostic_root)
-    tasks=[dict(objective=o,name=n,repeat=0) for o,n in hard_tasks(args.reference,args.extra_instance,baseline if selection else None)]
+    tasks=[dict(objective=o,name=n,repeat=0) for o,n in selected_hard_tasks(selection,args.reference,baseline)]
     if args.followup is not None:
         previous=audit(args.followup,args.reference,args.diagnostic_root)
         if not previous['complete'] or not previous['newly_solved']:raise ValueError('followup needs an audited complete gain')
@@ -500,7 +601,8 @@ def run(args):
             raise ValueError('followup changed the selection source')
         old=baseline
         measured={(r['objective'],r['name']) for r in previous['records'] if not r['repeat']}
-        tasks += [dict(objective=r['objective'],name=r['name'],repeat=0) for r in old if r['proven'] and (r['objective'],r['name']) not in measured]
+        tasks += [dict(objective=r['objective'],name=r['name'],repeat=0) for r in old
+                  if (r['objective'],r['name']) not in measured]
     commit=subprocess.check_output(['git','rev-parse','HEAD'],cwd=ex.REPO,text=True).strip()
     if subprocess.check_output(['git','status','--porcelain','--untracked-files=all'],cwd=ex.REPO).strip():
         raise ValueError('commit the search before running')
@@ -510,9 +612,9 @@ def run(args):
     manifest=dict(schema='sat-bound-search-campaign-v1',commit=commit,binary_sha256=ex.focus.sha(args.binary),
         build_manifest_sha256=ex.focus.sha(args.build_manifest),dataset_sha256=ex.focus.dataset_hash(),
         reference_manifest_sha256=ex.focus.sha(args.reference/'manifest.json'),tasks=tasks,
-        timeout_seconds=cutoff,ram_kb=source['ram_kb'],cpu_affinity=sorted(os.sched_getaffinity(0)),
+        ram_kb=source['ram_kb'],cpu_affinity=sorted(os.sched_getaffinity(0)),
         source_script_sha256=ex.focus.sha(Path(__file__)),followup=str(args.followup) if args.followup else None,
-        uses_optimum_oracle=False,threshold_policy=args.threshold_policy,extra_instances=args.extra_instance,rc2_warmup_seconds=args.rc2_warmup_seconds,incumbent_polish_checks=args.incumbent_polish_checks,**selection)
+        uses_optimum_oracle=False,threshold_policy=args.threshold_policy,rc2_warmup_seconds=args.rc2_warmup_seconds,incumbent_polish_checks=args.incumbent_polish_checks,**selection)
     if session is not None:manifest['threshold_session']=session
     if args.followup is not None:same_method(previous_manifest,manifest)
     if (root/'manifest.json').exists() and json.load(open(root/'manifest.json'))!=manifest:raise ValueError('unsafe resume')
@@ -524,9 +626,12 @@ def run(args):
         print(f'SAT search ({args.threshold_policy}, {session or "restart"}) {o}/{n} repeat={i}',flush=True)
         run_case(args.binary,cutoff,source['ram_kb'],commit,case,o,n,i,args.threshold_policy,args.rc2_warmup_seconds,args.incumbent_polish_checks,session)
         report=audit(root,args.reference,args.diagnostic_root);ex.save(root/'audit.json',report)
-        if args.followup is not None and i>0 and not report['records'][-1]['proven']:
-            ex.save(root/'followup_stopped.json',dict(reason='a newly solved pair did not repeat',objective=o,name=n,repeat=i))
-            break
+        if args.followup is not None and i > 0:
+            confirmed = next(r for r in report['records'] if (r['objective'], r['name'], r['repeat']) == (o, n, i))
+            original_cost = next(r['cost'] for r in previous['newly_solved'] if (r['objective'],r['name']) == (o,n))
+            if not confirmed['proven'] or confirmed['cost'] != original_cost:
+                ex.save(root/'followup_stopped.json',dict(reason='a newly solved pair did not repeat',objective=o,name=n,repeat=i))
+                break
     ex.save(root/'audit.json',audit(root,args.reference,args.diagnostic_root))
 
 
@@ -540,8 +645,11 @@ def main():
     p.add_argument('--rc2-warmup-seconds',type=float,default=0)
     p.add_argument('--incumbent-polish-checks',type=int,default=0)
     p.add_argument('--threshold-session',choices=SESSIONS)
-    p.add_argument('--timeout', type=int, choices=(300,600,1200), help='override the measured cutoff; selection still comes from the audited reference')
+    p.add_argument('--timeout', type=int, choices=(300,600,1200,2400), help='override the measured cutoff')
     p.add_argument('--selection-archive',type=Path,help='audited previous full search; test only its unresolved pairs')
+    p.add_argument('--cutoff-replay', type=Path, help='audited V45 cutoff extension for updating the selection archive')
+    p.add_argument('--hard-pair', nargs=2, action='append', default=[], metavar=('OBJECTIVE','NAME'),
+                   help='screen specific unresolved pairs in the given order')
     p.add_argument('--round-seconds',type=int,default=18000);a=p.parse_args()
     if a.action=='audit':print(json.dumps(audit(a.results,a.reference,a.diagnostic_root),indent=2));return
     if a.binary is None or a.build_manifest is None or not 0<a.round_seconds<=21600 or not math.isfinite(a.rc2_warmup_seconds) or a.rc2_warmup_seconds<0 or a.incumbent_polish_checks<0:p.error('missing build or invalid round/warmup budget')

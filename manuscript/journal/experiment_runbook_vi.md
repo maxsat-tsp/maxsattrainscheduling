@@ -2253,6 +2253,36 @@ mới, script xác nhận lại ba lần rồi đo các ca còn lại bằng cù
 Một vòng trên VM tối đa sáu giờ. Mã thoát `75` cho biết còn công việc
 và dịch vụ có thể tiếp tục vòng kế tiếp từ ca đã hoàn tất.
 
+### Kết quả V50
+
+V50 hoàn tất năm ca. `infsteps180/trackA12` có lịch chi phí 114 và
+chứng minh tối ưu sau 2.145,97 giây. Lần xác nhận đầu vẫn tìm được lịch
+chi phí 114 nhưng hết giờ ở truy vấn chi phí tối đa 113. Quy trình dừng
+xác nhận tại đây. Mốc SAT đã xác nhận ở 2.400 giây vẫn là 207/216 ca.
+Trên các ca còn mở, `cont/stationA8` có cận trên SAT giảm từ 27.783
+xuống 27.777. Big-M đã chứng minh optimum 26.906 cho ca này. Biên nhận
+đo và kiểm toán lưu trong `results/sat_research/v50_sat_bound_search_20261201/`.
+
+## V51 cải thiện lịch trước truy vấn SAT đầu tiên
+
+V51 lấy lịch khả thi hiện có sau tối đa 60 giây RC2. Solver tính lại
+các mốc bắt đầu sớm nhất theo thứ tự tàu hiện có, rồi thử đổi chỗ hai
+lượt đi qua liền nhau trên cùng tài nguyên. Bước này dùng tối đa 4.096
+phép thử và khoảng 5 giây trong ngân sách chung. Lịch sau khi cải thiện
+được kiểm tra đầy đủ. Nếu chi phí giảm từ $U$ xuống $U'$, truy vấn
+đầu tiên hỏi liệu có lịch chi phí không quá $U'-1$. Cận dưới vẫn dựa
+trên bằng chứng từ RC2 và MiniSAT.
+
+`SAT_BOUND_VARIANT=v51` chọn `reuse-handoff-polish` trong
+`ops/run_sat_bound_screen.sh`. V51 dùng mô hình MiniSAT của V45 qua
+các ngưỡng và tắt chia nhánh theo thứ tự. Lượt đầu đo `cont/trackA11`,
+`cont/trackA12`, `cont/trackA8`, `cont/stationA8` và
+`infsteps180/trackA12` ở 2.400 giây. Báo cáo ghi chi phí trước và sau
+khi cải thiện lịch, thời gian của bước này và cận cuối. Khi có ca mới
+được chứng minh tối ưu, script chạy lại ba lần rồi đo các ca còn lại
+bằng cùng binary. Kết quả nằm trong `hard/audit.json`,
+`hard-evaluation.json` và `followup/audit.json` của lượt V51.
+
 ## Lượt V45 ở 600 giây ban đầu
 
 Lượt 300 giây của V45 đã qua kiểm toán đủ 22 ca và chưa có optimum

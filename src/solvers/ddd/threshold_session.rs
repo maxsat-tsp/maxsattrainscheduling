@@ -25,6 +25,7 @@ pub enum ThresholdSession {
     ReuseSeed,
     ReusePairBudget,
     ReuseOrderSplit,
+    ReuseHandoffPolish,
 }
 
 impl ThresholdSession {
@@ -38,6 +39,7 @@ impl ThresholdSession {
             "reuse-seed" => Ok(Self::ReuseSeed),
             "reuse-pair-budget" => Ok(Self::ReusePairBudget),
             "reuse-order-split" => Ok(Self::ReuseOrderSplit),
+            "reuse-handoff-polish" => Ok(Self::ReuseHandoffPolish),
             _ => Err("unsupported threshold session".into()),
         }
     }
@@ -60,11 +62,13 @@ impl ThresholdSession {
             (Self::ReusePairBudget, true) => "RC2-Warm-SAT-Upper-ReusePairBudget",
             (Self::ReuseOrderSplit, false) => "SAT-Upper-ReuseOrderSplit",
             (Self::ReuseOrderSplit, true) => "RC2-Warm-SAT-Upper-ReuseOrderSplit",
+            (Self::ReuseHandoffPolish, false) => "SAT-Upper-ReuseHandoffPolish",
+            (Self::ReuseHandoffPolish, true) => "RC2-Warm-SAT-Upper-ReuseHandoffPolish",
         }
     }
 
     pub(super) fn reuses_model(self) -> bool {
-        matches!(self, Self::Reuse | Self::ReuseOffset | Self::ReuseOffsetTree | Self::ReuseSeed | Self::ReusePairBudget | Self::ReuseOrderSplit)
+        matches!(self, Self::Reuse | Self::ReuseOffset | Self::ReuseOffsetTree | Self::ReuseSeed | Self::ReusePairBudget | Self::ReuseOrderSplit | Self::ReuseHandoffPolish)
     }
 }
 

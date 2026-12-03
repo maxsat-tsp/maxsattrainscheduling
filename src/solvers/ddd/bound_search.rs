@@ -83,6 +83,17 @@ pub struct WarmupRecord {
 }
 
 #[derive(Serialize)]
+pub struct HandoffPolish {
+    pub cost: i32,
+    pub solution: Vec<Vec<i32>>,
+    pub stats: incumbent_polish::PolishRecord,
+    pub seconds: f64,
+}
+
+const HANDOFF_POLISH_CHECKS: usize = 4096;
+const HANDOFF_POLISH_TIME: std::time::Duration = std::time::Duration::from_secs(5);
+
+#[derive(Serialize)]
 pub struct SearchResult {
     pub schema:&'static str,pub solver_name:&'static str,pub status:&'static str,
     pub uses_optimum_oracle:bool,pub maxsat_backend:&'static str,
@@ -97,6 +108,8 @@ pub struct SearchResult {
     pub sat_model_builds: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pair_budget_lower: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub handoff_polish: Option<HandoffPolish>,
 }
 
 /// Costs at chain-propagated earliest starts are an input-only lower bound.
@@ -209,6 +222,28 @@ pub fn solve_with_session(problem:&Problem,objective:DelayCostType,timeout:f64,p
             solution:incumbent.clone(),checkpoints:progress.checkpoints,native_sat_calls:stats.calls,
             native_sat_seconds:stats.sat_time.as_secs_f64(),evidence})
     }else{None};
+    let handoff_polish = if session == ThresholdSession::ReuseHandoffPolish
+        && interval.lower < interval.upper && Instant::now() < deadline
+    {
+        let polish_start = Instant::now();
+        let polish_deadline = deadline.min(polish_start + HANDOFF_POLISH_TIME);
+        let (solution, cost, stats) = incumbent_polish::improve(
+            problem, objective, incumbent, interval.upper, HANDOFF_POLISH_CHECKS, polish_deadline,
+        )?;
+        if cost < interval.lower || cost > interval.upper {
+            return Err(SolverError::InvalidSolution("handoff polish contradicts the proved interval".into()));
+        }
+        interval.upper = cost;
+        incumbent = solution;
+        Some(HandoffPolish {
+            cost,
+            solution: incumbent.clone(),
+            stats,
+            seconds: polish_start.elapsed().as_secs_f64(),
+        })
+    } else {
+        None
+    };
     let sat_model_builds = if session == ThresholdSession::Restart {
     while let Some(target)=interval.target_for(policy){
         let remaining=timeout-started.elapsed().as_secs_f64();
@@ -287,7 +322,7 @@ pub fn solve_with_session(problem:&Problem,objective:DelayCostType,timeout:f64,p
         uses_optimum_oracle:false,maxsat_backend:"minisat",maxsat_backend_signature:signature,
         timeout_seconds:timeout,total_time:elapsed,lb:interval.lower,ub:interval.upper,cost,solution:incumbent,
         initial_lb,initial_ub,initial_solution,queries,threshold_policy:policy,rc2_warmup_seconds:warmup_seconds,warmup,
-        incumbent_polish_checks:polish_checks,threshold_session:session,sat_model_builds,pair_budget_lower})
+        incumbent_polish_checks:polish_checks,threshold_session:session,sat_model_builds,pair_budget_lower,handoff_polish})
 }
 
 #[cfg(test)]
@@ -374,6 +409,27 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn handoff_polish_improves_a_greedy_incumbent_before_the_first_reused_query() {
+        let problem = Problem {
+            name: "handoff-polish".into(),
+            conflicts: vec![(1, 1)],
+            trains: [2, 1].into_iter().map(|travel_time| Train {
+                visits: vec![Visit { resource_id: 1, earliest: 0, aimed: Some(0), travel_time }],
+            }).collect(),
+        };
+        let r = solve_with_session(&problem, DelayCostType::Continuous, 5.0, ThresholdPolicy::Upper,
+            0.0, 0, ThresholdSession::ReuseHandoffPolish, |_, _, _| {}).unwrap();
+        let polish = r.handoff_polish.unwrap();
+        assert_eq!(polish.stats.source_cost, r.initial_ub);
+        assert_eq!(polish.stats.source_solution, r.initial_solution);
+        assert_eq!(polish.cost, 1);
+        assert_eq!(problem.verify_solution(&polish.solution, DelayCostType::Continuous), Some(1));
+        assert_eq!(r.queries[0].target, polish.cost - 1);
+        assert_eq!(r.sat_model_builds, 1);
+        assert_eq!((r.status, r.lb, r.ub), ("ok", 1, 1));
     }
 
     #[test]

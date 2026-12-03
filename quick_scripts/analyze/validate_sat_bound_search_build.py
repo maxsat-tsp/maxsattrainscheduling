@@ -17,9 +17,11 @@ def validate(root,reference,policy='bisect',warmup=0,polish_checks=0,session=Non
     counts={}
     checks=[('rust-search-tests',11 if policy=='upper' else 10 if warmup>0 else 6 if policy=='close-upper' else 5),('rust-objective-tests',5)]
     if session is not None:checks[0]=('rust-search-tests',14)
+    if session == 'reuse-handoff-polish':checks[0]=('rust-search-tests',17)
     if session == 'reuse-offset-tree':checks[1]=('rust-objective-tests',6)
     if session == 'reuse-order-split':checks.append(('rust-split-tests',3))
-    if polish_checks>0:checks.append(('rust-polish-tests',8))
+    if polish_checks > 0 or session == 'reuse-handoff-polish':
+        checks.append(('rust-polish-tests',8))
     if warmup>0:checks.extend([('rust-rc2-tests',1),('rust-legacy-tests',1)])
     for name,minimum in checks:
         m=re.search(r'test result: ok\. (\d+) passed; 0 failed;',(root/(name+'.log')).read_text())
@@ -50,8 +52,9 @@ def validate(root,reference,policy='bisect',warmup=0,polish_checks=0,session=Non
     # Exercise native deadline unwinding with a real hard problem. A valid
     # timeout must retain its independently checked initial/updated incumbent.
     case=root/'deadline-probe'
-    search.run_case(binary,0.05,source['ram_kb'],commit,case,'cont','origA8',0,policy,0 if session else warmup,polish_checks,session)
-    probe,_=search.check_result(json.load(open(case/'result.json')),'origA8','cont',0.05)
+    cutoff, name = (5.5, 'trackA8') if session == 'reuse-handoff-polish' else (0.05, 'origA8')
+    search.run_case(binary,cutoff,source['ram_kb'],commit,case,'cont',name,0,policy,0 if session else warmup,polish_checks,session)
+    probe,_=search.check_result(json.load(open(case/'result.json')), name, 'cont', cutoff)
     if probe['status']!='timeout':raise ValueError('deadline probe unexpectedly skipped the timeout path')
     if session is not None and probe['first_query_outcome']!='unknown':raise ValueError('probe did not interrupt a SAT decision')
     handoff=None
@@ -62,6 +65,8 @@ def validate(root,reference,policy='bisect',warmup=0,polish_checks=0,session=Non
         handoff,_=search.check_result(raw,'origA1','cont',30,known['cont','origA1'])
         if not handoff['proven'] or raw['warmup']['status']!='timeout' or not raw['queries']:
             raise ValueError('native RC2-to-SAT handoff did not prove the easy optimum')
+        if session == 'reuse-handoff-polish' and 'handoff_cost' not in handoff:
+            raise ValueError('native RC2-to-SAT handoff did not exercise polishing')
     build=dict(git_commit=commit,binary_sha256=ex.focus.sha(binary),cargo_lock_sha256=ex.focus.sha(ex.REPO/'Cargo.lock'),
         tests=counts,salvers=ex.dependency_state(ex.REPO.parent/'salvers'),ipamir=ex.dependency_state(ex.REPO.parent/'ipamir-rs'),
         tested_source_sha256={str(p.relative_to(ex.REPO)):ex.focus.sha(p) for p in sorted((ex.REPO/'src').rglob('*.rs'))})

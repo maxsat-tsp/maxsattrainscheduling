@@ -20,7 +20,8 @@ import targeted_order_cycles as trial
 import bound_quality
 
 OFFSET_SESSIONS = ('reuse-offset', 'reuse-offset-tree')
-REUSE_SESSIONS = ('reuse', *OFFSET_SESSIONS, 'reuse-seed', 'reuse-pair-budget', 'reuse-order-split')
+REUSE_SESSIONS = ('reuse', *OFFSET_SESSIONS, 'reuse-seed', 'reuse-pair-budget', 'reuse-order-split',
+                  'reuse-handoff-polish')
 SESSIONS = ('restart', 'restart-assumptions', *REUSE_SESSIONS)
 
 
@@ -188,6 +189,33 @@ def check_order_split(name, query):
     return True
 
 
+def replay_handoff_polish(result, name, objective, cutoff, lower, upper, spent):
+    polish = result.get('handoff_polish')
+    if result.get('threshold_session') != 'reuse-handoff-polish':
+        if 'handoff_polish' in result:
+            raise ValueError('unrequested polishing before the first SAT query')
+        return upper, spent
+    if polish is None:
+        if lower < upper and (result['total_time'] < cutoff or result.get('queries')):
+            raise ValueError('missing polishing before the first SAT query')
+        return upper, spent
+    source = result.get('warmup')
+    schedule = result['initial_solution'] if source is None else source['solution']
+    stats = polish['stats']
+    if lower >= upper or stats['source_cost'] != upper or stats['source_solution'] != schedule:
+        raise ValueError('handoff polish changed the source incumbent')
+    checks, moves = stats['checks'], stats['accepted_moves']
+    if (type(checks) is not int or type(moves) is not int or not 0 <= moves <= checks <= 4096
+            or not lower <= polish['cost'] <= stats['retimed_cost'] <= upper):
+        raise ValueError('handoff polish has inconsistent costs or move counts')
+    seconds, inner_seconds = polish['seconds'], stats['seconds']
+    if (type(seconds) not in (int, float) or type(inner_seconds) not in (int, float)
+            or not 0 <= inner_seconds <= seconds <= min(5.0, cutoff - spent) + 0.05):
+        raise ValueError('handoff polish exceeds its shared time budget')
+    validate_schedule(name, objective, polish['solution'], polish['cost'])
+    return polish['cost'], spent + seconds
+
+
 def check_result(result,name,objective,cutoff,known_optimum=None):
     polish_checks=result.get('incumbent_polish_checks',0)
     if type(polish_checks) is not int or polish_checks<0:raise ValueError('invalid incumbent polish check limit')
@@ -202,6 +230,7 @@ def check_result(result,name,objective,cutoff,known_optimum=None):
                   'reuse-seed': 'SAT-Upper-ReuseSeed',
                   'reuse-pair-budget': 'SAT-Upper-ReusePairBudget',
                   'reuse-order-split': 'SAT-Upper-ReuseOrderSplit',
+                  'reuse-handoff-polish': 'SAT-Upper-ReuseHandoffPolish',
                   'restart-assumptions': 'SAT-Upper-RestartAssumptions'}[session]
     requested=result.get('rc2_warmup_seconds',0)
     if isinstance(requested,bool) or not isinstance(requested,(int,float)) or not math.isfinite(requested) or requested<0:raise ValueError('invalid RC2 warmup allocation')
@@ -227,6 +256,11 @@ def check_result(result,name,objective,cutoff,known_optimum=None):
     if lower>upper:raise ValueError('initial bounds cross')
     lower,upper,spent,warm_calls=replay_warmup(result,name,objective,cutoff,lower,upper)
     if known_optimum is not None and not lower<=known_optimum<=upper:raise ValueError('RC2 warmup contradicts a known optimum')
+    handoff_source_cost = upper
+    upper,spent = replay_handoff_polish(result, name, objective, cutoff, lower, upper, spent)
+    if known_optimum is not None and upper < known_optimum:
+        raise ValueError('handoff polish contradicts a known optimum')
+    handoff_cost = upper
     queries=result.get('queries');unknown=False;last_remaining=float('inf');trace=[]
     if not isinstance(queries,list):raise ValueError('missing query ledger')
     reuse = session in REUSE_SESSIONS
@@ -373,6 +407,9 @@ def check_result(result,name,objective,cutoff,known_optimum=None):
         record.update(pair_budget_lower=result['pair_budget_lower'],pair_budget_rows=pair_rows)
     if session == 'reuse-order-split':
         record.update(order_splits=order_splits, budgeted_calls=sum(q['native_budgeted_calls'] for q in queries))
+    if session == 'reuse-handoff-polish' and result.get('handoff_polish') is not None:
+        record.update(handoff_source_cost=handoff_source_cost, handoff_cost=handoff_cost,
+                      handoff_polish_seconds=result['handoff_polish']['seconds'])
     return record,trace
 
 

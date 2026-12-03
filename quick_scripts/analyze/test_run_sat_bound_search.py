@@ -10,6 +10,30 @@ import run_sat_bound_search as search
 
 
 class SearchAuditTests(unittest.TestCase):
+    def test_handoff_polish_uses_verified_incumbent_and_preserves_lower_bound(self):
+        data = self.fixture('upper')
+        q = data['queries'][-1]
+        q.update(model_generation=1, remaining_seconds=299.89)
+        q['threshold_evidence'].update(threshold_budget_assumptions=True,
+                                       threshold_budget_capacity=data['cost'] - 1)
+        data.update(solver_name='SAT-Upper-ReuseHandoffPolish', threshold_session='reuse-handoff-polish',
+                    sat_model_builds=1, queries=[q], total_time=1.2,
+                    handoff_polish=dict(cost=data['cost'], solution=data['solution'], seconds=0.1,
+                        stats=dict(source_cost=data['initial_ub'], source_solution=data['initial_solution'],
+                                   retimed_cost=data['cost'], accepted_moves=0, checks=10, seconds=0.09)))
+        record, trace = search.check_result(data, 'origA1', 'cont', 300, 5526)
+        self.assertEqual(record['handoff_cost'], 5526)
+        self.assertGreater(record['handoff_source_cost'], record['handoff_cost'])
+        self.assertEqual(trace[0]['query']['lower_before'], data['initial_lb'])
+        for field, value in [('source_cost', 5526), ('checks', 4097), ('source_solution', [])]:
+            broken = copy.deepcopy(data)
+            broken['handoff_polish']['stats'][field] = value
+            with self.assertRaisesRegex(ValueError, 'handoff polish'):
+                search.check_result(broken, 'origA1', 'cont', 300, 5526)
+        data['handoff_polish']['solution'] = []
+        with self.assertRaisesRegex(ValueError, 'wrong number of trains'):
+            search.check_result(data, 'origA1', 'cont', 300, 5526)
+
     def test_order_split_requires_both_branches_or_a_global_refutation(self):
         data = self.fixture('upper')
         data.update(solver_name='SAT-Upper-ReuseOrderSplit', threshold_session='reuse-order-split', sat_model_builds=1)

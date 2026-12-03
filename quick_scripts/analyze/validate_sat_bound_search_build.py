@@ -54,9 +54,10 @@ def validate(root,reference,policy='bisect',warmup=0,polish_checks=0,session=Non
     case=root/'deadline-probe'
     cutoff, name = (5.5, 'trackA8') if session == 'reuse-handoff-polish' else (0.05, 'origA8')
     search.run_case(binary,cutoff,source['ram_kb'],commit,case,'cont',name,0,policy,0 if session else warmup,polish_checks,session)
-    probe,_=search.check_result(json.load(open(case/'result.json')), name, 'cont', cutoff)
+    probe,trace=search.check_result(json.load(open(case/'result.json')), name, 'cont', cutoff)
     if probe['status']!='timeout':raise ValueError('deadline probe unexpectedly skipped the timeout path')
-    if session is not None and probe['first_query_outcome']!='unknown':raise ValueError('probe did not interrupt a SAT decision')
+    if session is not None and (not trace or trace[-1]['query']['outcome'] != 'unknown'):
+        raise ValueError('probe did not interrupt a SAT decision')
     handoff=None
     if warmup>0:
         case=root/'handoff-probe'

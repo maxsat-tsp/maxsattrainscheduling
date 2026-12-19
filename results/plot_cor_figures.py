@@ -48,7 +48,7 @@ def setup_serif_style():
         "text.usetex": True, "text.latex.preamble": r"\usepackage[T1]{fontenc}",
         "font.family": "serif", "font.serif": ["Computer Modern Roman"],
         "font.size": 9, "axes.labelsize": 9, "axes.titlesize": 10,
-        "xtick.labelsize": 8, "ytick.labelsize": 8, "legend.fontsize": 8.5,
+        "xtick.labelsize": 9, "ytick.labelsize": 9, "legend.fontsize": 9,
         "text.color": INK, "axes.labelcolor": INK, "axes.edgecolor": GRAY,
         "xtick.color": INK, "ytick.color": INK, "axes.linewidth": .65,
         "axes.spines.top": False, "axes.spines.right": False,
@@ -127,11 +127,11 @@ def plot_figure2_survival(out_dir):
                 ax.plot(milestone, count, "o", color=ACCENT, ms=4.5)
                 ax.annotate(rf"{count} by {milestone}\,s", (milestone, count),
                             xytext=(0, 8), textcoords="offset points", color=ACCENT,
-                            va="bottom", ha="center", fontsize=8.5)
+                            va="bottom", ha="center", fontsize=9)
         for count, methods in endpoints.items():
             color = COLORS[methods[0]] if len(methods) == 1 else INK
             ax.text(1.01, count, str(count), transform=ax.get_yaxis_transform(),
-                    va="center", ha="left", fontsize=8.5, color=color)
+                    va="center", ha="left", fontsize=9, color=color)
     axes[0].set_ylabel("Cases solved")
     fig.supxlabel("Elapsed time (s, log scale)", y=.012, fontsize=9)
     save(fig, out_dir/"fig_survival.pdf")
@@ -172,7 +172,7 @@ def plot_figure3_convergence(out_dir):
         # All four solvers eventually find this cost, but only two prove it.
         first = ts[ubs.index(optimum)]
         ax.text(.69, .76, rf"$U$ reaches {optimum:,}" + "\n" + rf"at {first:,.1f}\,s",
-                transform=ax.transAxes, ha="center", va="center", fontsize=8.5)
+                transform=ax.transAxes, ha="center", va="center", fontsize=9)
     fig.supylabel("Delay cost (s)", x=.004, y=.48, fontsize=9)
     fig.supxlabel("Cumulative RC2 and query time (s, log scale)", y=.008, fontsize=9)
     save(fig, out_dir/"fig_convergence.pdf")
@@ -190,7 +190,7 @@ def plot_figure4_open_bounds(out_dir):
     ])
     for ax, letter, instance in zip(axes, "ab", ["stationA11", "stationA12"]):
         panel(ax, letter, r"\texttt{" + instance + "}")
-        ax.text(1.22, 1.06, r"Gap (\%)", transform=ax.transAxes, ha="right", fontsize=8.5)
+        ax.text(1.22, 1.06, r"Gap (\%)", transform=ax.transAxes, ha="right", fontsize=9)
         bounds = {m: interval(RESULTS, m, "cont/"+instance) for m in names}
         best_mip = max(bounds[m][0] for m in ("Gurobi-MIP", "CPLEX-MIP"))
         min_gap = min(map(gap, bounds.values()))
@@ -199,7 +199,7 @@ def plot_figure4_open_bounds(out_dir):
         ax.set_xticks([5, 10, 15, 20, 25])
         ax.set_ylim(len(names)-.5, -.5)
         ax.set_yticks(range(len(names)), names)
-        ax.tick_params(axis="y", length=0, labelsize=8.5, pad=6)
+        ax.tick_params(axis="y", length=0, labelsize=9, pad=6)
         ax.spines["left"].set_visible(False)
         ax.grid(axis="x")
         for i, (name, (lb, ub)) in enumerate(bounds.items()):
@@ -213,7 +213,7 @@ def plot_figure4_open_bounds(out_dir):
             if pct == min_gap:
                 label = r"\textbf{" + label + "}"
             ax.text(1.22, i, label, transform=ax.get_yaxis_transform(),
-                    fontsize=8.5, ha="right", va="center")
+                    fontsize=9, ha="right", va="center")
     fig.supxlabel("Delay cost (thousands of seconds)", y=.008, fontsize=9)
     save(fig, out_dir/"fig_open_bounds.pdf")
 

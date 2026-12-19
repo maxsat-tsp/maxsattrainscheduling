@@ -1,0 +1,38 @@
+72 TXT files 170814355a5ff1293d279666b0ee5d6885d6413af6c58efd40114e870c6d5d7d
+v45_long600 hard and followup match
+v54b hard and followup match
+v55 hard and followup match
+v55a hard and followup match
+v56 hard and followup match
+v47_cutoff1200 BigM-Gurobi 6a65291d9187f1cf59bc6397fdf8ad53f445cd60e99cf10814435c44f98a7db1 [(120, 206), (300, 1), (600, 1)]
+v47_cutoff1200 BigM-CPLEX 71d0f2bb7dbea44c8e8bffb0b7c8da19faf76fedc06af2bc727fc1705fa0d146 [(120, 205), (300, 3)]
+v47_cutoff1200 LP coefficients for both objectives {'trackA11': 166645, 'trackA12': 176302, 'stationA11': 185827, 'stationA12': 195784}
+v49_cutoff2400 BigM-Gurobi 6a65291d9187f1cf59bc6397fdf8ad53f445cd60e99cf10814435c44f98a7db1 [(120, 206), (300, 1), (600, 1)]
+v49_cutoff2400 BigM-CPLEX 71d0f2bb7dbea44c8e8bffb0b7c8da19faf76fedc06af2bc727fc1705fa0d146 [(120, 205), (300, 3)]
+v49_cutoff2400 LP coefficients for both objectives {'trackA11': 166645, 'trackA12': 176302, 'stationA11': 185827, 'stationA12': 195784}
+Diagnostic Gurobi binary e28cffebe997f99e9117f5a637b8a371ebec856c0dbc4190fc2938a903a723a1
+SAT unique rows 1152 primary 1080 supplement 50
+INC-Bin 207 211.91
+INC-Coarse 210 146.69
+INC-Mod 214 63.56
+INC-Mod+B 214 62.3
+INC-Radix3 214 63.07
+1200 14 6 additional [('A11', 3), ('A12', 3), ('A8', 2)] lost set()
+2400 14 6 additional [('A11', 3), ('A12', 3), ('A8', 2)] lost set()
+16 pairs Counter({'A11': 4, 'A12': 4, 'A8': 3, 'B11': 1, 'A1': 1, 'A2': 1, 'A3': 1, 'A9': 1})
+jointly solved 6 median incl init 60.902266349999955
+jointly solved 6 median incl init 81.66942208199998
+primary [4.0598183369297995, 3.067401517889412] 3.5636099274096056
+paired [6.572838782192248, 9.452493111723403] 8.012665946957824
+rss [7.723812277151387, 4.36500888099467] 6.044410579073029
+track A11 original 30 current 29 missing {10} added set()
+track A8 original 28 current 27 missing {9} added set()
+track B10 original 8 current 7 missing {20} added set()
+station A11 original 30 current 29 missing {10} added set()
+station A8 original 28 current 27 missing {9} added set()
+station B10 original 8 current 7 missing {20} added set()
+cont max sufficient bound 42297 exceeding 43200 [] station A11 A12 39154 42297
+infsteps180 max sufficient bound 43191 exceeding 43200 [] station A11 A12 40240 43191
+cont 72 maximum delay 22122 maximum track separation 32931
+infsteps180 72 maximum delay 22122 maximum track separation 32931
+finsteps123 72 maximum delay 22531 maximum track separation 40208

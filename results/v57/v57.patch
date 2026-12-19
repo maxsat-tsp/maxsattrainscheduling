@@ -1,0 +1,529 @@
+diff --git a/quick_scripts/analyze/run_sat_bound_search.py b/quick_scripts/analyze/run_sat_bound_search.py
+index 9d7ddf6..7d30faf 100644
+--- a/quick_scripts/analyze/run_sat_bound_search.py
++++ b/quick_scripts/analyze/run_sat_bound_search.py
+@@ -40,7 +40,7 @@ def radix3_base(capacity):
+ def valid_session_policy(session, policy, polish_checks):
+     return (policy in ('bisect', 'close-upper', 'upper') and session in SESSIONS
+             and (session in ('restart', 'reuse', *UNARY_GAC_SESSIONS) or policy == 'upper'
+-                 or (session == 'reuse-order-split' and policy == 'close-upper'))
++                 or (session in ('reuse-order-split','reuse-offset') and policy == 'close-upper'))
+             and (session == 'restart' or polish_checks == 0))
+ 
+ 
+@@ -270,6 +270,8 @@ def check_result(result,name,objective,cutoff,known_optimum=None):
+             solver = {'bisect':'SAT-Bisect-ReuseRadix3GacBounds', 'close-upper':'SAT-CloseUpper-ReuseRadix3GacBounds', 'upper':'SAT-Upper-ReuseRadix3GacBounds'}[policy]
+         if session == 'reuse-order-split' and policy == 'close-upper':
+             solver = 'SAT-CloseUpper-ReuseOrderSplit'
++        if session == 'reuse-offset' and policy == 'close-upper':
++            solver = 'SAT-CloseUpper-ReuseOffset'
+     requested=result.get('rc2_warmup_seconds',0)
+     if isinstance(requested,bool) or not isinstance(requested,(int,float)) or not math.isfinite(requested) or requested<0:raise ValueError('invalid RC2 warmup allocation')
+     if requested>0 and solver is not None:solver='RC2-Warm-'+solver
+@@ -644,13 +646,13 @@ def audit_case(case,manifest,objective,name,repeat,known_optimum):
+ 
+ 
+ def audit(root,reference,diagnostic_root=None):
+-    manifest=json.load(open(root/'manifest.json'))
++    manifest=json.loads((root/'manifest.json').read_text(encoding='utf-8'))
+     if manifest.get('schema')!='sat-bound-search-campaign-v1' or manifest.get('uses_optimum_oracle') is not False:
+         raise ValueError('invalid campaign definition or oracle provenance')
+     if manifest['dataset_sha256']!=ex.focus.dataset_hash():raise ValueError('dataset changed')
+     if manifest['reference_manifest_sha256']!=ex.focus.sha(reference/'manifest.json'):
+         raise ValueError('reference changed')
+-    build=json.load(open(root/'build_manifest.json'))
++    build=json.loads((root/'build_manifest.json').read_text(encoding='utf-8'))
+     if (ex.focus.sha(root/'build_manifest.json')!=manifest['build_manifest_sha256']
+             or build['git_commit']!=manifest['commit'] or build['binary_sha256']!=manifest['binary_sha256']):
+         raise ValueError('build evidence differs from the locked source/binary')
+diff --git a/src/solvers/ddd/bound_search.rs b/src/solvers/ddd/bound_search.rs
+index 3c4cad6..cd105b3 100644
+--- a/src/solvers/ddd/bound_search.rs
++++ b/src/solvers/ddd/bound_search.rs
+@@ -7,6 +7,8 @@ use serde::Serialize;
+ use std::time::Instant;
+ 
+ pub use super::threshold_session::ThresholdSession;
++mod replay;
++pub use replay::replay_thresholds;
+ 
+ #[derive(Clone,Copy,Debug,PartialEq,Serialize)]
+ pub enum ThresholdPolicy {
+@@ -496,6 +498,8 @@ mod tests {
+             (ThresholdPolicy::Bisect, ThresholdSession::Reuse),
+             (ThresholdPolicy::CloseUpper, ThresholdSession::Reuse),
+             (ThresholdPolicy::CloseUpper, ThresholdSession::ReuseOrderSplit),
++            (ThresholdPolicy::CloseUpper, ThresholdSession::ReuseOffset),
++            (ThresholdPolicy::CloseUpper, ThresholdSession::ReuseModuloGac),
+         ] {
+             let r = solve_with_session(&problem, DelayCostType::Continuous, 5.0, policy, 0.0, 0,
+                 session, |_, _, _| {}).unwrap();
+diff --git a/src/solvers/ddd/threshold_session.rs b/src/solvers/ddd/threshold_session.rs
+index 249d1a0..af5d790 100644
+--- a/src/solvers/ddd/threshold_session.rs
++++ b/src/solvers/ddd/threshold_session.rs
+@@ -65,7 +65,7 @@ impl ThresholdSession {
+                 | Self::ReuseModuloGacBounds
+                 | Self::ReuseRadix3GacBounds
+         ) || policy == ThresholdPolicy::Upper
+-            || (self == Self::ReuseOrderSplit && policy == ThresholdPolicy::CloseUpper)
++            || (matches!(self, Self::ReuseOrderSplit | Self::ReuseOffset) && policy == ThresholdPolicy::CloseUpper)
+     }
+ 
+     pub(super) fn solver_name(self, warmup: bool, policy: ThresholdPolicy) -> &'static str {
+@@ -128,6 +128,10 @@ impl ThresholdSession {
+                 (ThresholdPolicy::Upper, true) => "RC2-Warm-SAT-Upper-ReuseRadix3GacBounds",
+             };
+         }
++        if self == Self::ReuseOffset && policy == ThresholdPolicy::CloseUpper {
++            return if warmup { "RC2-Warm-SAT-CloseUpper-ReuseOffset" }
++                else { "SAT-CloseUpper-ReuseOffset" };
++        }
+         if self == Self::ReuseOrderSplit && policy == ThresholdPolicy::CloseUpper {
+             return if warmup { "RC2-Warm-SAT-CloseUpper-ReuseOrderSplit" }
+                 else { "SAT-CloseUpper-ReuseOrderSplit" };
+diff --git a/src/bin/cor_replay.rs b/src/bin/cor_replay.rs
+new file mode 100644
+index 0000000..ff67be0
+--- /dev/null
++++ b/src/bin/cor_replay.rs
+@@ -0,0 +1,79 @@
++//! Replay only a checked RC2 handoff. No optimization targets are accepted.
++use ddd::{
++    parser,
++    problem::{DelayCostType, DelayMeasurementType},
++    solvers::ddd::bound_search,
++};
++use std::{
++    fs::{self, File},
++    io::Write,
++    path::PathBuf,
++};
++use structopt::StructOpt;
++
++#[derive(StructOpt)]
++struct Opt {
++    #[structopt(long, parse(from_os_str))]
++    instance: PathBuf,
++    #[structopt(long)]
++    objective: String,
++    #[structopt(long)]
++    timeout: u32,
++    #[structopt(long)]
++    threshold_policy: String,
++    #[structopt(long)]
++    rc2_warmup_seconds: u32,
++    #[structopt(long)]
++    incumbent_polish_checks: usize,
++    #[structopt(long)]
++    threshold_session: String,
++    #[structopt(long, parse(from_os_str))]
++    handoff: PathBuf,
++    #[structopt(long, parse(from_os_str))]
++    output: PathBuf,
++}
++fn main() -> Result<(), Box<dyn std::error::Error>> {
++    let opt = Opt::from_args();
++    let init: serde_json::Value = serde_json::from_slice(&fs::read(&opt.handoff)?)?;
++    if opt.timeout != 2400
++        || opt.threshold_policy != "close-upper"
++        || opt.rc2_warmup_seconds != 60
++        || opt.incumbent_polish_checks != 0
++        || init["objective"] != opt.objective
++        || init["name"].as_str() != opt.handoff.file_stem().and_then(|s| s.to_str())
++    {
++        return Err("unexpected replay settings".into());
++    }
++    let session = bound_search::ThresholdSession::parse(&opt.threshold_session)?;
++    let objective = match opt.objective.as_str() {
++        "infsteps180" => DelayCostType::InfiniteSteps180,
++        "cont" => DelayCostType::Continuous,
++        _ => return Err("unsupported objective".into()),
++    };
++    let (named, _) = parser::read_txt_file(
++        opt.instance.to_str().ok_or("invalid instance path")?,
++        DelayMeasurementType::FinalStationArrival,
++        false,
++        None,
++        |_| {},
++    );
++    let mut trace = File::create(opt.output.with_extension("trace.jsonl"))?;
++    let result = bound_search::replay_thresholds(
++        &named.problem,
++        objective,
++        session,
++        &init,
++        |query, lower, upper| {
++            writeln!(
++                trace,
++                "{}",
++                serde_json::json!({"query":query,"lb":lower,"ub":upper})
++            )
++            .unwrap();
++            trace.flush().unwrap();
++        },
++    )
++    .map_err(|e| format!("{:?}", e))?;
++    fs::write(&opt.output, serde_json::to_vec_pretty(&result)?)?;
++    Ok(())
++}
+diff --git a/src/solvers/ddd/bound_search/replay.rs b/src/solvers/ddd/bound_search/replay.rs
+new file mode 100644
+index 0000000..2a7e2b3
+--- /dev/null
++++ b/src/solvers/ddd/bound_search/replay.rs
+@@ -0,0 +1,82 @@
++//! Controlled post-RC2 experiment only. The archive checker authenticates
++//! the lower bound and time allowance before running either treatment.
++use super::*;
++use serde_json::{json, Value};
++
++pub fn replay_thresholds(
++    problem: &Problem,
++    objective: DelayCostType,
++    session: ThresholdSession,
++    init: &Value,
++    mut checkpoint: impl FnMut(&QueryRecord, i32, i32),
++) -> Result<Value, SolverError> {
++    let invalid = || SolverError::InvalidSolution("invalid archived RC2 initialization".into());
++    let integer = |v: &Value| {
++        v.as_i64()
++            .and_then(|x| i32::try_from(x).ok())
++            .ok_or_else(invalid)
++    };
++    let policy = ThresholdPolicy::CloseUpper;
++    let w = &init["warmup"];
++    let mut interval = SearchInterval::new(integer(&w["lb"])?, integer(&w["ub"])?)
++        .map_err(SolverError::InvalidSolution)?;
++    let mut incumbent: Vec<Vec<i32>> =
++        serde_json::from_value(w["solution"].clone()).map_err(|_| invalid())?;
++    let budget = init["remaining_seconds"].as_f64().ok_or_else(invalid)?;
++    let (initial, greedy) = initial_bounds(problem, objective)?;
++    if !matches!(
++        session,
++        ThresholdSession::ReuseOffset | ThresholdSession::ReuseModuloGac
++    ) || init["initial_solution"] != json!(greedy)
++        || init["initial_lb"] != initial.lower
++        || init["initial_ub"] != initial.upper
++        || w["status"] != "timeout"
++        || w["budget_seconds"].as_f64() != Some(60.0)
++        || !(0.0..=2400.0).contains(&budget)
++        || budget == 0.0
++        || budget + w["seconds"].as_f64().ok_or_else(invalid)? > 2400.000001
++        || interval.lower < initial.lower
++        || interval.upper > initial.upper
++        || interval.lower == interval.upper
++        || problem.verify_solution(&incumbent, objective) != Some(interval.upper)
++    {
++        return Err(invalid());
++    }
++    let mut queries = Vec::new();
++    let signature = minisat::Solver::new().solver_name().to_string();
++    let start = Instant::now();
++    let deadline = start + std::time::Duration::from_secs_f64(budget);
++    let builds = super::super::threshold_session::search(
++        problem,
++        objective,
++        deadline,
++        session,
++        policy,
++        None,
++        &mut interval,
++        &mut incumbent,
++        &mut queries,
++        &mut checkpoint,
++    )?;
++    let elapsed = start.elapsed().as_secs_f64();
++    if problem.verify_solution(&incumbent, objective) != Some(interval.upper)
++        || interval.lower > interval.upper
++    {
++        return Err(invalid());
++    }
++    let status = if interval.lower == interval.upper && elapsed <= budget {
++        "ok"
++    } else {
++        "timeout"
++    };
++    Ok(json!({
++        "schema":"cor-threshold-replay-v1", "solver_name":session.solver_name(true,policy),
++        "objective":init["objective"],"name":init["name"], "status":status,
++        "uses_optimum_oracle":false,"maxsat_backend":"minisat","maxsat_backend_signature":signature,
++        "timeout_seconds":2400,"total_time":2400.0-budget+elapsed,
++        "replay_budget":budget,"replay_seconds":elapsed,
++        "lb":interval.lower,"ub":interval.upper,"cost":interval.upper,"solution":incumbent,
++        "queries":queries,"threshold_policy":policy,"rc2_warmup_seconds":60,
++        "incumbent_polish_checks":0,"threshold_session":session,"sat_model_builds":builds
++    }))
++}
+diff --git a/quick_scripts/analyze/cor_v57.py b/quick_scripts/analyze/cor_v57.py
+new file mode 100644
+index 0000000..87333cb
+--- /dev/null
++++ b/quick_scripts/analyze/cor_v57.py
+@@ -0,0 +1,139 @@
++"""COR supplementary campaign. Use from the repository root on Linux."""
++import csv, datetime, fcntl, hashlib, json, os, platform, resource, subprocess, sys, time
++from pathlib import Path
++import run_sat_bound_search as audit
++
++ROOT = Path('results/sat_research/v57_cor_20261218')
++PROJECTS = Path.home()/'projects'
++CUTOFF, RAM, CPUS = 2400, 6000000, [0,1,4,5]
++MEM = {
++    'INC-Mod': ('v55a-modulo-nobounds','reuse-modulo-gac','9de093b9e1958094399f36a212fa2e46db87a62227d2f2683c3eaf42bb193d50'),
++    'INC-Mod+B': ('v55-modulo-gac','reuse-modulo-gac-bounds','80c3638faa35fbb886c1865decc737d719e5aed6cef57199d45a0e42c21a65fd'),
++    'INC-Radix3': ('v56-radix3-gac','reuse-radix3-gac-bounds','a070597c0aa5251177bf90a3c6abd8267f79c19bf9b8913d6430fa87dd20ffec')
++}
++SESSIONS = {'binary':'reuse-offset','adaptive':'reuse-modulo-gac'}
++def plan(kind):
++    if kind=='rss':
++        for i,n in enumerate(('trackA8','stationA8','trackA11','trackA12','stationA11','stationA12')):
++            for j in range(3):
++                yield 'cont', n, list(MEM)[(i+j)%3]
++    elif kind=='paired':
++        for i,p in enumerate(sorted((ROOT/'handoff').glob('*/*.json'))):
++            for m in list(SESSIONS)[::1 if i%2==0 else -1]:
++                yield p.parent.name,p.stem,m
++    else:
++        raise ValueError(kind)
++
++def require(condition, message):
++    if not condition:
++        raise ValueError(message)
++
++def sha(p):
++    return hashlib.sha256(p.read_bytes()).hexdigest()
++
++def read(p):
++    return json.loads(p.read_text())
++
++def write(p,d):
++    tmp=p.with_suffix('.tmp')
++    tmp.write_text(json.dumps(d,indent=2,allow_nan=False)+'\n')
++    tmp.replace(p)
++
++def now():
++    return datetime.datetime.now(datetime.timezone.utc).isoformat()
++
++def run(kind,o,n,m):
++    case=ROOT/kind/o/n/m
++    path=audit.ex.common.instance_path(n)
++    extra=[]
++    if kind=='rss':
++        version,session,digest=MEM[m]
++        binary=PROJECTS/('sat-bound-search-'+version)/'results/aglr'/('sat-bound-search-'+version.split('-')[0]+'-20261212')/'solver/sat_bound_search'
++    else:
++        session=SESSIONS[m]
++        binary=ROOT/'cor_replay'
++        digest=(ROOT/'replay.sha256').read_text().split()[0]
++        handoff=ROOT/'handoff'/o/(n+'.json')
++        require(read(ROOT/'sources.json')[o+'/'+n]['init_sha256']==sha(handoff),'changed handoff')
++        extra=['--handoff',str(handoff)]
++    require(sha(binary)==digest,'wrong executable')
++    result=case/'result.json'
++    trace=case/'result.trace.jsonl'
++    cmd=[str(binary),'--instance',str(path),'--objective',o,'--timeout',str(CUTOFF),
++         '--threshold-policy','close-upper','--threshold-session',session,
++         '--rc2-warmup-seconds','60','--incumbent-polish-checks','0','--output',str(result)]+extra
++    if not (case/'completion.json').exists():
++        case.mkdir(parents=True,exist_ok=False)
++        write(case/'launch.json',dict(command=cmd,started=now(),system=platform.uname()._asdict(),
++              cpus=CPUS,ram_kb=RAM,binary_sha256=digest,instance_sha256=sha(path),
++              handoff_sha256=sha(handoff) if extra else None,load=os.getloadavg()))
++        print(now(),'start',kind,o,n,m,flush=True)
++        def limits():
++            resource.setrlimit(resource.RLIMIT_AS,(RAM*1024,RAM*1024))
++            os.setsid()
++        with (case/'stdout.log').open('w') as out,(case/'stderr.log').open('w') as err:
++            proc=subprocess.Popen(['/usr/bin/time','-f','%M %U %S %e %x','-o',str(case/'usage')]+cmd,
++                                  stdout=out,stderr=err,preexec_fn=limits,env=dict(os.environ,LC_ALL='C'))
++            try:
++                rc=proc.wait(timeout=CUTOFF+45)
++            except subprocess.TimeoutExpired:
++                os.killpg(proc.pid,9)
++                proc.wait()
++                raise
++        require(rc==0,'solver failed '+str(case))
++        write(case/'completion.json',dict(ended=now(),rc=rc,load=os.getloadavg(),
++              hashes={p.name:sha(p) for p in (case/'launch.json',result,trace,case/'usage')}))
++    return verify(case,kind,o,n,m)
++
++def verify(case,kind,o,n,m):
++    done=read(case/'completion.json')
++    require(done['rc']==0 and set(done['hashes'])=={'result.json','result.trace.jsonl','usage','launch.json'}
++            and all(sha(case/k)==v for k,v in done['hashes'].items()),'changed record')
++    launch=read(case/'launch.json')
++    r=read(case/'result.json')
++    require(launch['cpus']==CPUS and launch['ram_kb']==RAM and launch['system']['system']=='Linux'
++            and launch['instance_sha256']==sha(audit.ex.common.instance_path(n)),'setup')
++    if kind=='rss':
++        _,session,digest=MEM[m]
++        require(launch['binary_sha256']==digest and not launch['handoff_sha256'],'original binary')
++    else:
++        session=SESSIONS[m]
++        h=ROOT/'handoff'/o/(n+'.json')
++        require(launch['binary_sha256']==(ROOT/'replay.sha256').read_text().split()[0]
++                and sha(h)==launch['handoff_sha256'],'replay provenance')
++        init=read(h)
++        require(r['schema']=='cor-threshold-replay-v1' and r['name']==n and init['objective']==o and init['name']==n
++                and read(ROOT/'sources.json')[o+'/'+n]['init_sha256']==sha(h)
++                and abs(r['replay_budget']-init['remaining_seconds'])<1e-8
++                and abs(r['total_time']-(CUTOFF-r['replay_budget']+r['replay_seconds']))<1e-6
++                and r['queries'][0]['remaining_seconds']<=r['replay_budget']+1e-6,'shared start')
++        # Reconstruct the audit ledger from two separately stored stages.
++        r.update({k:init[k] for k in ('initial_lb','initial_ub','initial_solution','warmup')})
++        r['schema']='sat-bound-search-v1'
++    row,trace=audit.check_result(r,n,o,CUTOFF)
++    require(trace==[json.loads(line) for line in (case/'result.trace.jsonl').read_text().splitlines()],'trace')
++    require(row['threshold_session']==session and row['threshold_policy']=='close-upper'
++            and row['rc2_warmup_seconds']==60 and row['incumbent_polish_checks']==0,'settings')
++    rss,user,system,wall,rc=(case/'usage').read_text().split()
++    require(int(rss)>0 and int(rc)==0 and abs(float(wall)-r.get('replay_seconds',row['seconds']))<45,'usage')
++    return dict(kind=kind,method=m,objective=o,name=n,lb=row['lb'],ub=row['ub'],status=row['status'],
++                seconds=row['seconds'],wall=float(wall),cpu=float(user)+float(system),
++                rss_kib=int(rss),queries=row['queries'],mode=row.get('unary_mode','binary'),
++                L=r['warmup']['lb'],U=r['warmup']['ub'],first=r['queries'][0]['target'])
++
++def campaign(kind):
++    jobs=list(plan(kind))
++    require(len(set(jobs))==len(jobs)==(18 if kind=='rss' else 32),'wrong sample')
++    with (ROOT/'campaign.lock').open('a') as lock:
++        fcntl.flock(lock,fcntl.LOCK_EX)
++        require(sorted(os.sched_getaffinity(0))==CPUS,'cpu affinity')
++        rows=[]
++        for job in jobs:
++            row=run(kind,*job)
++            rows.append(row)
++            write(ROOT/(kind+'.json'),rows)
++            print(now(),len(rows),row,flush=True)
++        print(now(),kind,'COMPLETE',flush=True)
++
++if __name__=='__main__':
++    campaign(sys.argv[1])
+diff --git a/quick_scripts/analyze/cor_v57_prepare.py b/quick_scripts/analyze/cor_v57_prepare.py
+new file mode 100644
+index 0000000..f9be368
+--- /dev/null
++++ b/quick_scripts/analyze/cor_v57_prepare.py
+@@ -0,0 +1,40 @@
++"""Extract only initialization data, never any SAT answers or final bounds."""
++import json, tarfile
++from pathlib import Path
++from cor_v57 import ROOT, MEM, require, sha, write, audit
++import hashlib
++
++def extract():
++    src=ROOT.parent/'v55a_sat_bound_search_20261212/complete_snapshot.tar.gz'
++    require(sha(src)=='d2964596d88ea95123631f0a04bb0df67eda250bbacb3438b1801eca10f7cb8d','snapshot hash')
++    found={}
++    with tarfile.open(src) as tf:
++        def raw(k):
++            return tf.extractfile(k).read()
++        for path in tf.getnames():
++            if not path.endswith('/0/result.json') or not path.startswith(('hard/cases/','followup/cases/')):
++                continue
++            stage,_,o,n,_,_=path.split('/')
++            r=json.loads(raw(path))
++            if not r['queries']:
++                continue
++            base=path.removesuffix('result.json')
++            done=json.loads(raw(base+'completion.json'))
++            launch=json.loads(raw(base+'launch.json'))
++            require(launch['binary_sha256']==MEM['INC-Mod'][2] and launch['instance_sha256']==sha(audit.ex.common.instance_path(n))
++                    and done['returncode']==0 and hashlib.sha256(raw(path)).hexdigest()==done['result_sha256'],'source')
++            row,trace=audit.check_result(r,n,o,2400)
++            require(row['threshold_session']=='reuse-modulo-gac' and row['threshold_policy']=='close-upper'
++                    and row['rc2_warmup_seconds']==60 and r['warmup']['status']=='timeout','source settings')
++            require(trace==[json.loads(line) for line in raw(base+'result.trace.jsonl').splitlines()],'trace')
++            data={k:r[k] for k in ('objective','initial_lb','initial_ub','initial_solution','warmup')}
++            data.update(name=n,remaining_seconds=r['queries'][0]['remaining_seconds'])
++            dest=ROOT/'handoff'/o/(n+'.json')
++            dest.parent.mkdir(parents=True,exist_ok=True)
++            require(o+'/'+n not in found,'duplicate')
++            write(dest,data)
++            found[o+'/'+n]=dict(path=path,source_sha256=done['result_sha256'],init_sha256=sha(dest))
++    require(len(found)==16 and sum(k.startswith('cont/') for k in found)==12,'sample')
++    write(ROOT/'sources.json',found)
++if __name__=='__main__':
++    extract()
+diff --git a/quick_scripts/analyze/cor_v57_report.py b/quick_scripts/analyze/cor_v57_report.py
+new file mode 100644
+index 0000000..e981d44
+--- /dev/null
++++ b/quick_scripts/analyze/cor_v57_report.py
+@@ -0,0 +1,46 @@
++"""Re-audit 50 runs and create the portable case-level export on a full checkout."""
++from cor_v57 import ROOT, audit, csv, json, plan, read, require, verify, write
++from pathlib import Path
++import sys
++
++def report(dest):
++    data=read(dest/'cor_results.json')['runs']
++    ref=data['INC-Mod']
++    all_rows=[]
++    for kind in ('rss','paired'):
++        rows=[]
++        seen={}
++        for o,n,m in plan(kind):
++            k=o+'/'+n
++            require(ref[k]['queries']>0,'non-SAT case')
++            if kind=='rss':
++                require(o=='cont' and not data['INC-Bin'][k]['proven'],'wrong RSS case')
++            else:
++                first=read(ROOT/'handoff'/o/(n+'.json'))['warmup']
++                require((first['lb'],first['ub'])==(ref[k]['handoff_lb'],ref[k]['handoff_ub']),'wrong source')
++            case=ROOT/kind/o/n/m
++            r=verify(case,kind,o,n,m)
++            if kind=='paired':
++                signature=(r['L'],r['U'],r['first'])
++                require(seen.setdefault(k,signature)==signature,'different first query')
++                if m=='adaptive':
++                    require(r['mode']==ref[k]['mode'],'unexpected encoding')
++            low=max([r['lb']]+[method[k]['lb'] for method in data.values()])
++            high=min([r['ub']]+[method[k]['ub'] for method in data.values()])
++            require(low<=high,'inconsistent proof or incumbent')
++            rows.append(r)
++        require(rows==read(ROOT/(kind+'.json')),'changed aggregate')
++        require(len(rows)==(18 if kind=='rss' else 32),'incomplete')
++        all_rows.extend(rows)
++    for k in ref:
++        series=[r for r in all_rows if r['objective']+'/'+r['name']==k]
++        if series:
++            require(max(r['lb'] for r in series)<=min(r['ub'] for r in series),'inconsistent bounds')
++    with (dest/'supplementary.csv').open('w',newline='') as f:
++        writer=csv.DictWriter(f,fieldnames=list(all_rows[0]))
++        writer.writeheader()
++        writer.writerows(all_rows)
++    print('Verified all 50 records, schedules, bounds, traces, timing and memory reports.')
++
++if __name__=='__main__':
++    report(Path(sys.argv[1]))
+diff --git a/quick_scripts/analyze/test_cor_v57_smoke.py b/quick_scripts/analyze/test_cor_v57_smoke.py
+new file mode 100644
+index 0000000..986fc26
+--- /dev/null
++++ b/quick_scripts/analyze/test_cor_v57_smoke.py
+@@ -0,0 +1,23 @@
++import sys,subprocess, tempfile
++from pathlib import Path
++from cor_v57 import ROOT, SESSIONS, audit, read, write, json, CUTOFF
++if __name__=='__main__':
++  with tempfile.TemporaryDirectory() as td:
++    tmp=Path(td)
++    for o,n in [('cont','origA8'),('infsteps180','trackA11')]:
++        h=tmp/(n+'.json')
++        d=read(ROOT/'handoff'/o/h.name)
++        d['remaining_seconds']=2.
++        write(h,d)
++        for method,session in SESSIONS.items():
++            cmd=[sys.argv[1],'--instance',str(audit.ex.common.instance_path(n)),'--objective',o,'--timeout','2400','--output',str(tmp/'result.json'),'--threshold-policy','close-upper','--threshold-session',session,'--handoff',str(h),'--rc2-warmup-seconds','60','--incumbent-polish-checks','0']
++            subprocess.run(cmd,check=True,stdout=subprocess.DEVNULL)
++            r=read(tmp/'result.json')
++            r.update({k:d[k] for k in ('initial_lb','initial_ub','initial_solution','warmup')})
++            r['schema']='sat-bound-search-v1'
++            row,trace=audit.check_result(r,n,o,CUTOFF)
++            assert trace==[json.loads(line) for line in (tmp/'result.trace.jsonl').read_text().splitlines()]
++            print(o,n,method,row['status'],row['queries'],row.get('unary_mode'))
++        d['warmup']['ub']+=1
++        write(h,d)
++        assert subprocess.run(cmd,stdout=subprocess.DEVNULL).returncode!=0

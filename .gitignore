@@ -1,0 +1,33 @@
+# Build artifacts
+/target/
+/library/target/
+/dist/
+*.rlib
+
+# Native libraries & solver logs
+libipamir.a
+*.a
+*.so
+*.dylib
+gurobi.log
+cplex.log
+error.txt
+*.lic
+
+# Generated outputs inside results/
+results/fig_*.pdf
+results/appendix_tables.tex
+results/supplementary_rows.tex
+
+# Python & OS / editor files
+__pycache__/
+*.py[cod]
+.DS_Store
+desktop.ini
+*.swp
+*.swo
+.idea/
+.vscode/
+.zed/
+.helix/
+*.iml
